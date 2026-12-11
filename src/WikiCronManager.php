@@ -27,10 +27,50 @@ class WikiCronManager {
 		private readonly LoggerInterface $logger
 	) {
 		DeferredUpdates::addCallableUpdate( function () {
-			foreach ( $this->registry as $key => $data ) {
-				$this->doRegisterCron( $key, $data['interval'], $data['process'] );
-			}
+			$this->syncRegistry();
 		} );
+	}
+
+	/**
+	 * Write the registered crons to the store.
+	 *
+	 * This runs on every request, so it is skipped as long as the registered crons did not change
+	 * since the last sync on this server. The sync is repeated after `TTL_HOUR` anyway, to restore
+	 * rows that were changed or removed in the store directly.
+	 *
+	 * @return void
+	 */
+	private function syncRegistry(): void {
+		if ( empty( $this->registry ) || !$this->isSetUp() ) {
+			return;
+		}
+		$objectCache = $this->objectCacheFactory->getLocalServerInstance();
+		$cacheKey = $objectCache->makeKey(
+			'mwscomponentwikicron-synced', $this->cronStore->getWikiId(), $this->getRegistryHash()
+		);
+		if ( $objectCache->get( $cacheKey ) ) {
+			return;
+		}
+		foreach ( $this->registry as $key => $data ) {
+			$this->doRegisterCron( $key, $data['interval'], $data['process'] );
+		}
+		$objectCache->set( $cacheKey, 1, $objectCache::TTL_HOUR );
+	}
+
+	/**
+	 * @return string
+	 */
+	private function getRegistryHash(): string {
+		$data = [];
+		foreach ( $this->registry as $key => $cron ) {
+			$data[$key] = [
+				$cron['interval'],
+				$cron['process']->getSteps(),
+				$cron['process']->getTimeout(),
+			];
+		}
+		ksort( $data );
+		return md5( json_encode( $data ) );
 	}
 
 	/**
